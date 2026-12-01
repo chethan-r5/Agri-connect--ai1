@@ -1,0 +1,5 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body { @apply bg-[#fafaf5] text-neutral-900 dark:bg-[#10170f] dark:text-neutral-100; font-family: system-ui, "Noto Sans", sans-serif; }
+:focus-visible { outline: 3px solid #f9a825; outline-offset: 2px; }

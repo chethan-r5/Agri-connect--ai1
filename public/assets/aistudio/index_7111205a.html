@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgriConnect AI – Sell your crop at the best price</title>
+  <meta name="description" content="Free marketplace for farmers: live bidding, safe escrow payments and quality passports.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Accessibility: lets keyboard users jump past the navigation -->
+  <a class="skip" href="#main">Skip to content</a>
+
+  <!-- ============ NAVBAR ============ -->
+  <header class="nav">
+    <a class="brand" href="#top" aria-label="AgriConnect AI home">🌾 AgriConnect AI</a>
+    <!-- Hamburger: only visible on small screens; aria-expanded is toggled in app.js -->
+    <button class="menu-btn" id="menuBtn" aria-controls="menu" aria-expanded="false" aria-label="Toggle menu">☰</button>
+    <nav id="menu" aria-label="Main">
+      <ul>
+        <li><a href="#features" data-i18n="features">Features</a></li>
+        <li><a href="#crops" data-i18n="crops">Crops</a></li>
+        <li><a href="#contact" data-i18n="contact">Contact</a></li>
+        <li><a href="/app/" class="btn small" data-i18n="cta">Start selling</a></li>
+      </ul>
+      <label class="sr" for="lang">Language</label>
+      <select id="lang" aria-label="Language"></select>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- ============ HERO ============ -->
+    <section class="hero" id="top">
+      <h1 data-i18n="title">Sell your crop at the best price</h1>
+      <p data-i18n="sub">Free for farmers. Live bids. Safe payment.</p>
+      <a class="btn" href="/app/" data-i18n="cta">Start selling</a>
+      <p class="draft" id="draftNote" hidden>Draft translation – help us improve it.</p>
+    </section>
+
+    <!-- ============ FEATURES (CSS Grid) ============ -->
+    <section id="features" aria-labelledby="fh">
+      <h2 id="fh" data-i18n="features">Features</h2>
+      <ul class="grid cards">
+        <li class="card"><span aria-hidden="true">📈</span><h3 data-i18n="f1">Live bidding</h3></li>
+        <li class="card"><span aria-hidden="true">🔒</span><h3 data-i18n="f2">Safe payment</h3></li>
+        <li class="card"><span aria-hidden="true">🛡️</span><h3 data-i18n="f3">Quality passport</h3></li>
+      </ul>
+    </section>
+
+    <!-- ============ CROPS (filled from /api/crops) ============ -->
+    <section id="crops" aria-labelledby="ch">
+      <h2 id="ch" data-i18n="crops">Crops</h2>
+      <div class="filters">
+        <label class="sr" for="cropQ">Search crops</label>
+        <input id="cropQ" type="search" placeholder="Search crops…">
+        <label class="sr" for="cropCat">Category</label>
+        <select id="cropCat"><option value="">All</option></select>
+      </div>
+      <p id="cropCount" role="status" aria-live="polite"></p>
+      <ul class="grid cards" id="cropList"></ul>
+      <p class="note">Prices shown are SAMPLE values for the demo, not live mandi rates. Growing details are indicative – confirm locally.</p>
+    </section>
+
+    <!-- ============ CONTACT ============ -->
+    <section id="contact" aria-labelledby="kh">
+      <h2 id="kh" data-i18n="contact">Contact</h2>
+      <form id="contactForm" novalidate>
+        <label for="cName" data-i18n="name">Your name</label>
+        <input id="cName" name="name" autocomplete="name" required>
+        <label for="cEmail">Email</label>
+        <input id="cEmail" name="email" type="email" autocomplete="email" required>
+        <label for="cMsg" data-i18n="msg">Message</label>
+        <textarea id="cMsg" name="message" rows="4" required minlength="5"></textarea>
+        <!-- Honeypot: hidden from people, bots fill it in -->
+        <div class="hp" aria-hidden="true"><label>Website <input name="website" tabindex="-1" autocomplete="off"></label></div>
+        <button class="btn" type="submit" data-i18n="send">Send</button>
+        <p id="formStatus" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+
+  <!-- ============ FOOTER ============ -->
+  <footer>
+    <p>© <span id="yr"></span> AgriConnect AI · AgriShield AI</p>
+    <p><a href="/app/">Marketplace</a> · <a href="#features" data-i18n="features">Features</a> · <a href="#contact" data-i18n="contact">Contact</a></p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

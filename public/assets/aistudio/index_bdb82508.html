@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgriConnect AI + AgriShield</title>
+<style>
+:root{--g:#1b5e20;--lg:#e8f5e9;--a:#f9a825;--t:#1a1a1a;--bg:#fafaf5;--card:#fff;--b:#d5e3d6}
+@media(prefers-color-scheme:dark){:root{--t:#eee;--bg:#10170f;--card:#182218;--b:#2c3d2c;--lg:#1e2f1e}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--t)}
+header{background:var(--g);color:#fff;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0;flex:1}nav{display:flex;gap:6px;flex-wrap:wrap}
+button,select,input{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid var(--b);background:var(--card);color:var(--t);min-height:44px}
+button{background:var(--g);color:#fff;border:0;cursor:pointer}button.alt{background:var(--a);color:#222}button.ghost{background:transparent;color:#fff;border:1px solid #ffffff88}
+button.sm{min-height:34px;padding:5px 10px}main{max-width:980px;margin:auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:14px;margin:10px 0}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.badge{display:inline-block;background:var(--lg);color:var(--g);border-radius:99px;padding:2px 10px;font-size:13px;margin:2px}
+.warn{background:#fff3cd;color:#664d03}.big{font-size:30px;font-weight:700;color:var(--g)}
+form.row{display:flex;gap:8px;flex-wrap:wrap}label{display:block;font-size:13px;opacity:.8}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid var(--b);text-align:left}
+#toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:10px;display:none;z-index:9;max-width:90%}
+#agentBtn{position:fixed;right:14px;bottom:14px;border-radius:99px;z-index:6;background:var(--a);color:#222;min-height:54px}
+#agent{position:fixed;right:14px;bottom:76px;width:min(360px,92vw);display:none;z-index:6;max-height:60vh;overflow:auto}
+.bar{height:8px;background:var(--lg);border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--g)}
+.flash{animation:fl 1s}@keyframes fl{from{background:var(--a)}to{background:transparent}}
+</style></head><body>
+<header><h1>🌾 AgriConnect AI <small id="tag"></small></h1>
+<select id="lang" aria-label="Language"></select><nav id="nav"></nav></header>
+<main id="app"></main><div id="toast"></div>
+<button id="agentBtn" onclick="toggleAgent()">🎤 Kisan Mitra</button>
+<div class="card" id="agent"><div id="chat" style="min-height:60px"></div>
+<form class="row" onsubmit="ask(event)"><input id="q" placeholder="Ask: tomato price, my points…" style="flex:1"><button type="button" class="alt sm" onclick="mic()">🎤</button><button class="sm">Send</button></form></div>
+<script>
+// ---------- i18n (UI labels; add more languages by adding objects - the 22-language plan is in docs) ----------
+const I={en:{market:"Marketplace",sell:"Sell a crop",orders:"Orders",wallet:"Wallet",rewards:"Rewards & Shop",prices:"Market prices",admin:"Disputes",logout:"Logout",free:"Free forever for farmers",bid:"Place bid"},
+hi:{market:"बाज़ार",sell:"फसल बेचें",orders:"ऑर्डर",wallet:"वॉलेट",rewards:"इनाम और दुकान",prices:"मंडी भाव",admin:"विवाद",logout:"लॉगआउट",free:"किसानों के लिए हमेशा मुफ़्त",bid:"बोली लगाएँ"},
+kn:{market:"ಮಾರುಕಟ್ಟೆ",sell:"ಬೆಳೆ ಮಾರಾಟ",orders:"ಆರ್ಡರ್‌ಗಳು",wallet:"ವಾಲೆಟ್",rewards:"ಬಹುಮಾನ ಮತ್ತು ಅಂಗಡಿ",prices:"ಮಾರುಕಟ್ಟೆ ದರ",admin:"ವಿವಾದಗಳು",logout:"ಲಾಗ್‌ಔಟ್",free:"ರೈತರಿಗೆ ಯಾವಾಗಲೂ ಉಚಿತ",bid:"ಬಿಡ್ ಮಾಡಿ"}};
+const LN={en:"English",hi:"हिन्दी",kn:"ಕನ್ನಡ"};let CROPS=["tomato","onion","rice","wheat","ragi","maize","arecanut","cotton"];let lang=localStorage.lang||"en";
+const t=k=>(I[lang]&&I[lang][k])||I.en[k]||k;
+</script>
+<script>
+let tok=localStorage.tok||"",me=null,es=null;const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function toast(m){const e=$("#toast");e.textContent=m;e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",3500)}
+async function api(p,b,m){const o={headers:{"Content-Type":"application/json",Authorization:"Bearer "+tok}};if(b!==undefined){o.method=m||"POST";o.body=JSON.stringify(b)}
+ const r=await fetch("/api"+p,o);const j=await r.json().catch(()=>({}));if(!r.ok){toast(j.error||"Something went wrong");throw j}return j}
+const ok=f=>async(...a)=>{try{return await f(...a)}catch(e){}};
+const rs=n=>"Rs "+Number(n).toFixed(n%1?2:0);
+$("#lang").innerHTML=Object.entries(LN).map(([k,v])=>`<option value="${k}" ${k==lang?"selected":""}>${v}</option>`).join("");
+$("#lang").onchange=e=>{lang=e.target.value;localStorage.lang=lang;document.documentElement.lang=lang;go(cur)};
+let cur="market";
+function nav(){const r=me?.role;const items=!me?[]:[["market","market"],...(r=="farmer"?[["sell","sell"]]:[]),["orders","orders"],...(r=="buyer"?[["wallet","wallet"]]:[]),...(r=="farmer"?[["rewards","rewards"]]:[]),["prices","prices"],...(r!="farmer"?[["admin",r=="admin"?"admin":"admin"]]:[["admin","admin"]])];
+ $("#nav").innerHTML=items.map(([k,l])=>`<button class="ghost sm" onclick="go('${k}')">${t(l)}</button>`).join("")+(me?`<button class="ghost sm" onclick="logout()">${t("logout")}</button>`:"");
+ $("#tag").textContent=me?`· ${me.name} (${me.role}) · trust ${me.trust}`:""}
+function logout(){tok="";localStorage.tok="";me=null;go("login")}
+async function boot(){try{ // load 22 languages + full crop list from the backend; labels without a translation fall back to English
+ const L=await fetch("/api/languages").then(r=>r.json());Object.keys(LN).forEach(k=>delete LN[k]);L.forEach(x=>LN[x.code]=x.label);
+ CROPS=(await fetch("/api/crops").then(r=>r.json())).map(c=>c.slug);
+ $("#lang").innerHTML=Object.entries(LN).map(([k,v])=>`<option value="${k}" ${k==lang?"selected":""}>${v}</option>`).join("");}catch(e){}
+ if(tok){try{me=await api("/me")}catch(e){tok=""}}go(me?"market":"login")}
+function go(v,a){cur=v;if(es){es.close();es=null}nav();(V[v]||V.market)(a)}
+const V={};
+// ---------- login ----------
+V.login=()=>{$("#app").innerHTML=`<div class="card"><h2>${t("free")} 🌱</h2><p>Farmer: phone + OTP (demo OTP <b>123456</b>). Buyer/Admin: phone + password (demo accounts: farmer 9000000001 · buyer 9100000001 / demo123 · admin 9999999999 / demo123).</p></div>
+<div class="grid"><form class="card" onsubmit="fl(event)"><h3>👩‍🌾 Farmer</h3><label>Name</label><input id="fn" placeholder="Your name"><label>Mobile (10 digits)</label><input id="fp" inputmode="numeric" maxlength="10"><label>OTP</label><input id="fo" inputmode="numeric" value="123456"><br><br><button>Login / Register free</button></form>
+<form class="card" onsubmit="bl(event)"><h3>🏪 Buyer / Admin login</h3><label>Mobile</label><input id="bp" inputmode="numeric" value="9100000001"><label>Password</label><input id="bw" type="password" value="demo123"><br><br><button>Login</button></form>
+<form class="card" onsubmit="br(event)"><h3>New buyer</h3><input id="rn" placeholder="Business name"><input id="rp" placeholder="Mobile" maxlength="10"><input id="rw" type="password" placeholder="Password (6+)"><br><br><button class="alt">Register buyer</button></form></div>`};
+const sess=async r=>{tok=r.token;localStorage.tok=tok;me=r.user;go("market")};
+window.fl=ok(async e=>{e.preventDefault();sess(await api("/auth/farmer",{name:$("#fn").value,phone:$("#fp").value,otp:$("#fo").value,lang}))});
+window.bl=ok(async e=>{e.preventDefault();sess(await api("/auth/login",{phone:$("#bp").value,password:$("#bw").value}))});
+window.br=ok(async e=>{e.preventDefault();sess(await api("/auth/buyer",{name:$("#rn").value,phone:$("#rp").value,password:$("#rw").value}))});
+// ---------- marketplace + live bidding ----------
+V.market=ok(async()=>{const L=await api("/listings");$("#app").innerHTML=`<div class="card row"><form class="row" onsubmit="event.preventDefault();go('market')"><b>Search</b></form></div>
+<div class="grid">${L.map(l=>`<div class="card"><h3>${esc(l.crop)} <span class="badge">Grade ${l.grade}</span></h3>${l.qty} ${l.unit} · min ${rs(l.reserve)}/kg<br>Top bid: <b>${l.top?rs(l.top):"—"}</b> · mandi ~${rs(l.modal)}<br><span class="badge">${esc(l.farmer)} · trust ${l.farmer_trust}</span><br><br><button onclick="go('detail',${l.id})">Open live room</button></div>`).join("")||"<p>No open listings.</p>"}</div>`});
+V.detail=ok(async id=>{const l=await api("/listings/"+id),isB=me.role=="buyer",isF=me.id==l.farmer_id;
+ const rows=l.bids.map(b=>`<tr id="b${b.id}"><td>${esc(b.buyer)}</td><td><b>${rs(b.price)}</b></td><td>${rs(b.net_price)}</td><td>${b.meter.label}</td><td>${b.distance_km} km · trust ${b.trust}</td><td>${b.status}${isF&&b.status=="ACTIVE"&&l.status=="OPEN"?` <button class="sm" onclick="acc(${b.id})">Accept</button>`:""}</td></tr>`).join("");
+ const s=l.scan;$("#app").innerHTML=`<button class="sm" onclick="go('market')">← Back</button><div class="card"><h2>${esc(l.crop)} · ${l.qty}${l.unit} <span class="badge">Grade ${l.grade}</span> <span class="badge">${l.status}</span></h2>
+ <div class="big" id="topbid">${l.top?rs(l.top):"No bids yet"}</div><small>Min price ${rs(l.reserve)}/kg · mandi modal ~${rs(l.modal)}/kg (sample) · closes in <span id="cd"></span></small>
+ <h4>🛡️ AgriShield Quality Passport</h4><span class="badge">AI grade ${s.grade}</span><span class="badge">severity ${s.severity}/100</span><span class="badge">confidence ${s.confidence}</span>${(s.defects||[]).map(d=>`<span class="badge warn">${esc(d)}</span>`).join("")}<br><small>${esc(s.note||"")}</small>
+ <br>${l.passport?`<a href="/api/passport/${l.passport}" target="_blank">Public verification (QR target)</a> · <img alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=70x70&data=${encodeURIComponent(location.origin+"/api/passport/"+l.passport)}" onerror="this.remove()">`:""}</div>
+ ${isB&&l.status=="OPEN"?`<form class="card row" onsubmit="bid(event,${l.id})"><input id="bp2" type="number" step="0.5" placeholder="Rs per kg" value="${(l.top||l.reserve)+1}"><button>${t("bid")}</button><button type="button" class="alt" onclick="$('#bp2').value=(+$('#bp2').value+1);">+1</button><button type="button" class="alt" onclick="$('#bp2').value=(+$('#bp2').value+5);">+5</button></form>`:""}
+ <div class="card"><h4>Live bids (compare)</h4><table><tr><th>Buyer</th><th>Price</th><th>Net</th><th>Fair meter</th><th>Distance</th><th></th></tr><tbody id="bids">${rows}</tbody></table></div>`;
+ const end=l.closes*1000;const iv=setInterval(()=>{const e=$("#cd");if(!e)return clearInterval(iv);const s=Math.max(0,(end-Date.now())/1000|0);e.textContent=`${s/3600|0}h ${(s%3600)/60|0}m ${s%60}s`},1000);
+ es=new EventSource("/api/stream/"+id);es.addEventListener("bid",e=>{const d=JSON.parse(e.data);toast(`New bid ${rs(d.price)} from ${d.buyer}`);go("detail",id)});
+ es.addEventListener("outbid",e=>{if(JSON.parse(e.data).buyer_id==me.id)toast("You were outbid!")});es.addEventListener("sold",()=>{toast("Sold!");go("detail",id)})});
+window.bid=ok(async(e,id)=>{e.preventDefault();const r=await api(`/listings/${id}/bids`,{price:+$("#bp2").value,idem:crypto.randomUUID()});toast("Bid placed · "+r.meter.label);me=await api("/me");nav()});
+window.acc=ok(async b=>{if(!confirm("Accept this bid? Money moves to escrow."))return;const r=await api(`/bids/${b}/accept`,{});toast(`Accepted. ${r.points_awarded} points earned`);me=await api("/me");go("orders")});
+// ---------- sell ----------
+V.sell=()=>{$("#app").innerHTML=`<form class="card" onsubmit="mk(event)"><h2>Sell a crop (free)</h2><div class="row"><div><label>Crop</label><select id="c">${CROPS.map(c=>`<option>${c}</option>`)}</select></div><div><label>Quantity (kg)</label><input id="qy" type="number" value="500"></div><div><label>Minimum price Rs/kg</label><input id="rv" type="number" step="0.5" value="18"></div><div><label>Harvest date</label><input id="hv" type="date"></div><div><label>Bidding hours</label><input id="hr" type="number" value="24"></div></div><label>Photo (AI defect scan)</label><input id="ph" type="file" accept="image/*" capture="environment"><br><br><button>Scan, create passport & publish</button></form><div id="res"></div>`};
+window.mk=ok(async e=>{e.preventDefault();const f=$("#ph").files[0];const r=await api("/listings",{crop:$("#c").value,qty:$("#qy").value,reserve:$("#rv").value,harvest:$("#hv").value,hours:$("#hr").value,photo_name:f?f.name+f.size:"none"});
+ $("#res").innerHTML=`<div class="card"><h3>✅ Published</h3>AI grade <b>${r.scan.grade}</b> (severity ${r.scan.severity}, confidence ${r.scan.confidence}) ${r.scan.defects.map(d=>`<span class="badge warn">${d}</span>`).join("")}<br><small>${r.scan.note}</small><br>Your minimum price is <b>${r.fair.label}</b> vs mandi ~${rs(r.fair.modal)}.<br><button onclick="go('detail',${r.id})">Open live room</button></div>`});
+// ---------- orders / escrow / claims ----------
+const NEXT={FUNDS_HELD:["farmer","dispatch","Mark dispatched"],DISPATCHED:["buyer","deliver","Confirm delivery (scan QR)"],INSPECTION_WINDOW:["buyer","accept","Accept & release payment"]};
+V.orders=ok(async()=>{const O=await api("/orders"),C=await api("/claims");const flow=["FUNDS_HELD","DISPATCHED","INSPECTION_WINDOW","FUNDS_RELEASED"];
+ $("#app").innerHTML=`<h2>Orders & escrow</h2>${O.map(o=>{const n=NEXT[o.state];const i=Math.max(0,flow.indexOf(o.state));return `<div class="card"><b>#${o.id} ${esc(o.crop)} ${o.qty}kg</b> · ${rs(o.amount)} <span class="badge">${o.state}</span><div class="bar"><i style="width:${(i+1)*25}%"></i></div>
+ ${n&&n[0]==me.role?`<button class="sm" onclick="step(${o.id},'${n[1]}')">${n[2]}</button>`:""}
+ ${o.state=="INSPECTION_WINDOW"&&me.role=="buyer"?` <button class="sm alt" onclick="clm(${o.id})">Raise claim</button>`:""}</div>`}).join("")||"<p>No orders yet.</p>"}
+ <h3>Claims</h3>${C.map(c=>`<div class="card">Claim #${c.id} · ${c.crop} · ${c.kind} ${c.pct}% · evidence <b>${c.evidence}</b> · <span class="badge">${c.status}</span> ${c.outcome||""}${c.status=="REPLACEMENT_PENDING"?` <button class="sm" onclick="rep(${c.id})">Smart replacement options</button>`:""}</div>`).join("")||"<p>None.</p>"}<div id="rp"></div>`});
+window.step=ok(async(id,s)=>{await api(`/orders/${id}/${s}`,{});go("orders");me=await api("/me")});
+window.clm=ok(async id=>{const kind=prompt("FULL_REFUND, PARTIAL_REFUND or REPLACEMENT","PARTIAL_REFUND");if(!kind)return;const pct=kind=="PARTIAL_REFUND"?prompt("Refund % ","30"):100;const ph=prompt("How many evidence photos (min 2: wide + close-up)?","3");
+ const r=await api(`/orders/${id}/claims`,{kind,pct,photos:+ph,qr_scanned:true,notes:"damaged on arrival",reason:"quality"});toast(`Evidence score ${r.evidence_score}: ${r.flag}`);go("orders")});
+window.rep=ok(async id=>{const r=await api(`/claims/${id}/replacements`);$("#rp").innerHTML=`<div class="card"><h4>Top verified nearby farmers</h4>${r.map(x=>`<div>${esc(x.farmer)} · grade ${x.grade} · ${x.distance_km} km · trust ${x.trust} · score <b>${x.score}</b> · ${rs(x.reserve)}/kg</div>`).join("")||"No equivalent stock nearby - refund recommended."}</div>`});
+V.admin=ok(async()=>{const C=await api("/claims");$("#app").innerHTML=`<h2>Dispute resolution</h2>${me.role=="admin"?`<button class="sm alt" onclick="vl()">Verify ledger hash chain</button>`:""}${C.map(c=>`<div class="card">Claim #${c.id} (${c.crop}) ${c.kind} ${c.pct}% of ${rs(c.amount)} · evidence ${c.evidence} · <span class="badge">${c.status}</span> ${c.outcome||""}
+ ${me.role=="admin"&&c.status=="UNDER_REVIEW"?`<br><button class="sm" onclick="dc(${c.id},'APPROVE')">Approve</button> <button class="sm alt" onclick="dc(${c.id},'REJECT')">Reject</button>`:""}</div>`).join("")||"<p>No claims.</p>"}`});
+window.dc=ok(async(id,o)=>{const r=await api(`/claims/${id}/decision`,{outcome:o});toast(JSON.stringify(r).slice(0,140));go("admin")});
+window.vl=ok(async()=>{const r=await fetch("/api/ledger/verify").then(r=>r.json());toast(r.valid?"Ledger verified ✔":"Ledger tampered at "+r.broken_at)});
+// ---------- wallet ----------
+V.wallet=ok(async()=>{me=await api("/me");const L=await api("/ledger");nav();$("#app").innerHTML=`<h2>Prepaid wallet</h2><div class="grid"><div class="card">Total<div class="big">${rs(me.balance)}</div></div><div class="card">Held (escrow/bids)<div class="big">${rs(me.held)}</div></div><div class="card">Available<div class="big">${rs(me.available)}</div></div></div>
+ <form class="card row" onsubmit="tp(event)"><input id="am" type="number" value="5000"><button>Add funds (sandbox)</button></form><div class="card"><table><tr><th>Type</th><th>Amount</th><th>Ref</th></tr>${L.map(x=>`<tr><td>${x.kind}</td><td>${rs(x.amount)}</td><td>${esc(x.ref)}</td></tr>`).join("")}</table></div>`});
+window.tp=ok(async e=>{e.preventDefault();await api("/wallet/topup",{amount:+$("#am").value});toast("Funds added (sandbox payment)");go("wallet")});
+// ---------- rewards / shop / prices ----------
+V.rewards=ok(async()=>{me=await api("/me");nav();const P=await api("/shop"),tier=me.points>=1000?"Vriksha":me.points>=500?"Phal":me.points>=200?"Ankur":"Beej";
+ $("#app").innerHTML=`<div class="card"><div class="big">${me.points} points</div>Tier: <b>${tier}</b> · 1 point = Rs 0.50 · max 30% off<div class="bar"><i style="width:${Math.min(100,me.points/10)}%"></i></div></div><div class="grid">${P.map(p=>`<div class="card"><b>${esc(p.name)}</b><br>${rs(p.price)} <span class="badge">${esc(p.sponsor)}</span><br><button class="sm" onclick="rd(${p.id})">Redeem points</button></div>`).join("")}</div>`});
+window.rd=ok(async id=>{const r=await api("/shop/redeem",{product:id,points:100000});toast(`Used ${r.points_used} pts · saved ${rs(r.discount)} · pay ${rs(r.pay)}`);go("rewards")});
+V.prices=ok(async()=>{$("#app").innerHTML=`<h2>Market intelligence</h2><select id="mc" onchange="pr()">${CROPS.map(c=>`<option>${c}</option>`)}</select><div class="card" id="pc"></div>`;pr()});
+window.pr=ok(async()=>{const m=await api("/market/"+$("#mc").value),mx=Math.max(...m.history),mn=Math.min(...m.history);
+ $("#pc").innerHTML=`<b>Today ${rs(m.modal_today)}/kg</b> · 7-day forecast ${rs(m.forecast_7d)} (${m.trend}, confidence ${m.confidence})<svg viewBox="0 0 300 90" style="width:100%"><polyline fill="none" stroke="#1b5e20" stroke-width="2" points="${m.history.map((v,i)=>`${i*10.3},${85-(v-mn)/(mx-mn||1)*75}`).join(" ")}"/></svg><small>${m.source}</small>`});
+// ---------- agent with voice ----------
+function toggleAgent(){const a=$("#agent");a.style.display=a.style.display=="block"?"none":"block"}
+const say=(w,t)=>{$("#chat").innerHTML+=`<div style="margin:4px 0"><b>${w}:</b> ${esc(t)}</div>`;$("#chat").scrollTop=1e9};
+window.ask=ok(async e=>{e&&e.preventDefault();const v=$("#q").value.trim();if(!v)return;if(!me)return toast("Please log in");say("You",v);$("#q").value="";const r=await api("/agent",{text:v});say("Mitra",r.reply);
+ if("speechSynthesis"in window){const u=new SpeechSynthesisUtterance(r.reply);u.lang={hi:"hi-IN",kn:"kn-IN"}[lang]||"en-IN";speechSynthesis.speak(u)}});
+function mic(){const S=window.SpeechRecognition||window.webkitSpeechRecognition;if(!S)return toast("Voice input not supported in this browser - type instead");const r=new S();r.lang={hi:"hi-IN",kn:"kn-IN"}[lang]||"en-IN";r.onresult=e=>{$("#q").value=e.results[0][0].transcript;ask()};r.start()}
+if("serviceWorker"in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
+boot();
+</script></body></html>

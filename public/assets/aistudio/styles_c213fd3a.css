@@ -1,0 +1,48 @@
+/* Mobile-first: base styles are for phones; min-width queries add the desktop layout. */
+:root{--g:#1b5e20;--lg:#e8f5e9;--a:#f9a825;--t:#1a1a1a;--bg:#fafaf5;--card:#fff;--b:#d5e3d6}
+@media (prefers-color-scheme:dark){:root{--t:#eee;--bg:#10170f;--card:#182218;--b:#2c3d2c;--lg:#1e2f1e}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:70px}
+body{margin:0;font:16px/1.5 system-ui,"Noto Sans","Noto Sans Devanagari","Noto Sans Bengali","Noto Sans Tamil",sans-serif;background:var(--bg);color:var(--t)}
+a{color:var(--g)}
+:focus-visible{outline:3px solid var(--a);outline-offset:2px}          /* visible keyboard focus */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.skip{position:absolute;inset-inline-start:-999px}.skip:focus{inset-inline-start:8px;top:8px;background:#fff;padding:8px;z-index:20}
+/* Navbar (Flexbox) */
+.nav{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--g)}
+.brand{color:#fff;font-weight:700;font-size:18px;text-decoration:none}
+.menu-btn{background:transparent;color:#fff;border:1px solid #fff8;border-radius:8px;font-size:22px;min-width:44px;min-height:44px}
+#menu{display:none;width:100%;flex-direction:column;gap:10px}
+#menu.open{display:flex}
+#menu ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+#menu a:not(.btn){color:#fff;display:block;padding:10px 4px;text-decoration:none}
+select,input,textarea{font:inherit;width:100%;padding:10px 12px;border:1px solid var(--b);border-radius:10px;background:var(--card);color:var(--t);min-height:44px}
+.btn{display:inline-block;background:var(--a);color:#222;border:0;border-radius:10px;padding:12px 20px;min-height:44px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}
+.btn.small{padding:8px 14px}
+/* Sections */
+main{max-width:1000px;margin:auto;padding:0 14px}
+section{padding:28px 0}
+h2{color:var(--g)}
+.hero{text-align:center;padding:48px 0 32px}
+.hero h1{font-size:clamp(1.8rem,6vw,3rem);line-height:1.15;margin:0 0 12px;color:var(--g)}
+.draft,.note{font-size:13px;opacity:.75}
+.grid{display:grid;gap:12px;grid-template-columns:1fr;list-style:none;padding:0}   /* CSS Grid */
+.card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:14px}
+.card h3{margin:.3em 0}.card span{font-size:28px}
+.card dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:8px 0;font-size:14px}.card dt{opacity:.7}.card dd{margin:0}
+.badge{display:inline-block;background:var(--lg);color:var(--g);border-radius:99px;padding:2px 10px;font-size:13px}
+.filters{display:grid;gap:8px;grid-template-columns:1fr}
+form{display:grid;gap:6px;max-width:520px}label{font-size:14px}
+.hp{position:absolute;inset-inline-start:-9999px}
+#formStatus.err{color:#b00020}#formStatus.ok{color:var(--g)}
+footer{margin-top:24px;padding:20px 14px;text-align:center;background:var(--g);color:#fff}footer a{color:#fff}
+/* Tablet and up */
+@media (min-width:640px){.grid{grid-template-columns:repeat(2,1fr)}.filters{grid-template-columns:2fr 1fr}}
+/* Desktop: menu always visible in one row */
+@media (min-width:860px){
+ .menu-btn{display:none}
+ #menu{display:flex;width:auto;flex-direction:row;align-items:center}
+ #menu ul{flex-direction:row;align-items:center}
+ #menu select{width:auto}.grid{grid-template-columns:repeat(3,1fr)}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
