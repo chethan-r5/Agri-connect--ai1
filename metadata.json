@@ -1,6 +1,12 @@
 {
   "name": "AgriConnect AI",
   "description": "Direct Farmer-to-Buyer Live Bidding, Multilingual AI Voice Assistant, AgriShield Quality Passport, Nearby Discovery, Seasonal Harvest Calendar, and Escrow Payment Platform.",
-  "requestFramePermissions": ["microphone", "geolocation", "camera"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "requestFramePermissions": [
+    "microphone",
+    "geolocation",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
