@@ -4,9 +4,9 @@ import crypto from 'crypto';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { CROPS, CROP_MAP } from './src/data/crops';
-import { DISTRICTS, DISTRICT_MAP, haversineKm } from './src/data/districts';
-import { LANG_MAP } from './src/data/i18n';
+import { CROPS, CROP_MAP } from './src/data/crops.js';
+import { DISTRICTS, DISTRICT_MAP, haversineKm } from './src/data/districts.js';
+import { LANG_MAP } from './src/data/i18n.js';
 import {
   syncBidsForListing,
   syncBuyingRequestById,
@@ -21,7 +21,7 @@ import {
   syncUserById,
   syncWishlistDelete,
   syncWishlistUpsert,
-} from './src/lib/supabaseSync';
+} from './src/lib/supabaseSync.js';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const PORT = Number(process.env.PORT || 3000);
