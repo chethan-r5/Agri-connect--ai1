@@ -80,10 +80,7 @@ function resolveSupabaseConfig(): { url: string; key: string } | null {
   const url = normalizeSupabaseUrl(rawUrl) || normalizeSupabaseUrl(rawProjectId);
 
   const key = stripWrappingQuotes(
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_KEY ||
-      ''
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || ''
   );
 
   if (!url || !key || key.startsWith('MY_SUPABASE_')) {

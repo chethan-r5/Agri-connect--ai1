@@ -46,6 +46,7 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   imagePreview?: string;
+  sources?: Array<{ title: string; uri: string }>;
 }
 
 interface CropDoctorViewProps {
@@ -332,13 +333,14 @@ export function CropDoctorView({ user, lang, initialTab = 'diagnosis', notify }:
     setChatBusy(true);
 
     try {
-      const res = await apiRequest<{ reply: string }>('/ai/agent', {
+      const res = await apiRequest<{ reply: string; sources?: Array<{ title: string; uri: string }> }>('/ai/agent', {
         method: 'POST',
         body: {
           text: userMsg.text,
           lang,
           history: historyPayload,
           image_base64: attachedImg || undefined,
+          district_id: user?.district_id,
           diagnosis_context: activeContextDiagnosis
             ? {
                 detected_crop: activeContextDiagnosis.detected_crop,
@@ -353,7 +355,10 @@ export function CropDoctorView({ user, lang, initialTab = 'diagnosis', notify }:
             : undefined,
         },
       });
-      setMessages((prev) => [...prev, { id: Date.now() + 1, role: 'assistant', text: res.reply }]);
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 1, role: 'assistant', text: res.reply, sources: res.sources },
+      ]);
       if (autoSpeak) {
         speakInLanguage(res.reply, lang, () => {
           if (continuousRef.current) {
@@ -997,6 +1002,24 @@ export function CropDoctorView({ user, lang, initialTab = 'diagnosis', notify }:
                     />
                   )}
                   <p className="whitespace-pre-line">{m.text}</p>
+                  {m.sources && m.sources.length > 0 && (
+                    <div className="mt-2.5 border-t border-slate-100 pt-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Live Sources</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {m.sources.map((src) => (
+                          <a
+                            key={src.uri}
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="max-w-full truncate rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-[#14532D] hover:underline"
+                          >
+                            {src.title}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {m.role === 'assistant' && (
                     <button
                       type="button"

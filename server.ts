@@ -4,7 +4,6 @@ import crypto from 'crypto';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { createServer as createViteServer } from 'vite';
 import { CROPS, CROP_MAP } from './src/data/crops';
 import { DISTRICTS, DISTRICT_MAP, haversineKm } from './src/data/districts';
 import { LANG_MAP } from './src/data/i18n';
@@ -24,8 +23,11 @@ import {
   syncWishlistUpsert,
 } from './src/lib/supabaseSync';
 
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const PORT = Number(process.env.PORT || 3000);
-const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), 'agriconnect.db');
+const DB_PATH = IS_VERCEL
+  ? path.join('/tmp', 'agriconnect.db')
+  : path.resolve(process.cwd(), 'agriconnect.db');
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const COOKIE_NAME = 'agriconnect_sid';
 
@@ -58,8 +60,9 @@ function parseImageDataUrl(raw: unknown): { mimeType: string; data: string; data
 }
 
 const AI_MODEL_CHAIN = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+type AiModelId = (typeof AI_MODEL_CHAIN)[number];
 
-async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> {
+async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -71,20 +74,20 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Pr
       if (!retryable || attempt === maxAttempts) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 400 * Math.pow(2, attempt - 1)));
+      await new Promise((resolve) => setTimeout(resolve, 350 * Math.pow(2, attempt - 1)));
     }
   }
   throw lastErr;
 }
 
 async function callGeminiWithFailover<T>(
-  runner: (model: (typeof AI_MODEL_CHAIN)[number]) => Promise<T>
+  runner: (model: AiModelId) => Promise<T>
 ): Promise<{ result: T; model: string }> {
   let lastErr: unknown;
   for (let i = 0; i < AI_MODEL_CHAIN.length; i++) {
     const model = AI_MODEL_CHAIN[i];
     try {
-      const result = await callGeminiWithRetry(() => runner(model), i === 0 ? 3 : 3);
+      const result = await callGeminiWithRetry(() => runner(model), 2);
       return { result, model };
     } catch (err) {
       lastErr = err;
@@ -96,6 +99,31 @@ async function callGeminiWithFailover<T>(
     }
   }
   throw lastErr;
+}
+
+/**
+ * Attempts live Google Search grounding when requested.
+ * If the configured API key has no Search Grounding quota (429 RESOURCE_EXHAUSTED)
+ * or the tool is unavailable, gracefully falls back to ungrounded Gemini models
+ * with grounded=false so callers can keep answers honest without returning 429.
+ */
+async function callGeminiWithOptionalSearch<T>(
+  preferSearch: boolean,
+  runner: (model: AiModelId, useSearch: boolean) => Promise<T>
+): Promise<{ result: T; model: string; grounded: boolean }> {
+  if (preferSearch) {
+    try {
+      const result = await runner(AI_MODEL_CHAIN[0], true);
+      return { result, model: AI_MODEL_CHAIN[0], grounded: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuthFatal = /API_KEY_INVALID/i.test(msg);
+      if (isAuthFatal) throw err;
+      // Search grounding quota/tool unavailable on this key — fall back cleanly without tools
+    }
+  }
+  const { result, model } = await callGeminiWithFailover((activeModel) => runner(activeModel, false));
+  return { result, model, grounded: false };
 }
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
@@ -880,7 +908,8 @@ app.use('/api', (req, res, next) => {
     const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
     const hasXhr = req.headers['x-requested-with'] === 'XMLHttpRequest';
     const origin = req.headers.origin;
-    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const rawHost = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
+    const host = rawHost.split(',')[0].trim();
     let originOk = false;
     if (origin && host) {
       try {
@@ -890,10 +919,178 @@ app.use('/api', (req, res, next) => {
       }
     }
     if (!hasBearer && !hasXhr && !originOk) {
-      return res.status(403).json({ error: 'Invalid request origin' });
+      return res.status(403).json({ error: 'Invalid request origin. Please refresh the page and retry.' });
     }
   }
   next();
+});
+
+// ---------------- Live Open-Meteo Weather & Grounding Helpers ----------------
+const WMO_WEATHER_LABELS: Record<number, string> = {
+  0: 'Clear sky',
+  1: 'Mainly clear',
+  2: 'Partly cloudy',
+  3: 'Overcast',
+  45: 'Fog',
+  48: 'Depositing rime fog',
+  51: 'Light drizzle',
+  53: 'Moderate drizzle',
+  55: 'Dense drizzle',
+  61: 'Slight rain',
+  63: 'Moderate rain',
+  65: 'Heavy rain',
+  71: 'Light snow',
+  80: 'Slight rain showers',
+  81: 'Moderate rain showers',
+  82: 'Heavy rain showers',
+  95: 'Thunderstorm',
+  96: 'Thunderstorm with hail',
+  99: 'Severe thunderstorm with hail',
+};
+
+interface LiveWeatherData {
+  location: string;
+  latitude: number;
+  longitude: number;
+  temperature_c: number;
+  humidity_percent: number;
+  wind_kmh: number;
+  precipitation_mm: number;
+  condition: string;
+  spray_advisory: string;
+  forecast_3d: Array<{
+    date: string;
+    temp_max_c: number;
+    temp_min_c: number;
+    rain_prob_percent: number;
+    rain_sum_mm: number;
+    condition: string;
+  }>;
+  source: string;
+  fetched_at: number;
+}
+
+async function fetchLiveWeather(lat: number, lng: number, locationLabel: string): Promise<LiveWeatherData | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lng)}` +
+      '&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max' +
+      '&timezone=Asia%2FKolkata&forecast_days=3';
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      current?: {
+        temperature_2m?: number;
+        relative_humidity_2m?: number;
+        precipitation?: number;
+        weather_code?: number;
+        wind_speed_10m?: number;
+      };
+      daily?: {
+        time?: string[];
+        weather_code?: number[];
+        temperature_2m_max?: number[];
+        temperature_2m_min?: number[];
+        precipitation_sum?: number[];
+        precipitation_probability_max?: number[];
+      };
+    };
+    const cur = json.current || {};
+    const temp = Number(cur.temperature_2m ?? 0);
+    const humidity = Number(cur.relative_humidity_2m ?? 0);
+    const wind = Number(cur.wind_speed_10m ?? 0);
+    const precip = Number(cur.precipitation ?? 0);
+    const code = Number(cur.weather_code ?? 0);
+    const condition = WMO_WEATHER_LABELS[code] || 'Fair weather';
+
+    const daily = json.daily || {};
+    const times = daily.time || [];
+    const forecast_3d = times.slice(0, 3).map((date, idx) => ({
+      date,
+      temp_max_c: Number(daily.temperature_2m_max?.[idx] ?? temp),
+      temp_min_c: Number(daily.temperature_2m_min?.[idx] ?? temp),
+      rain_prob_percent: Number(daily.precipitation_probability_max?.[idx] ?? 0),
+      rain_sum_mm: Number(daily.precipitation_sum?.[idx] ?? 0),
+      condition: WMO_WEATHER_LABELS[Number(daily.weather_code?.[idx] ?? 0)] || 'Fair weather',
+    }));
+
+    const rainSoon = precip > 0.2 || (forecast_3d[0]?.rain_prob_percent ?? 0) >= 55;
+    const spray_advisory = rainSoon
+      ? 'High rain chance — postpone foliar spraying and ensure field drainage to prevent fungal blight.'
+      : wind > 18
+        ? 'Gusty wind — avoid pesticide spraying right now to prevent spray drift; spray early morning or late evening.'
+        : humidity >= 80
+          ? 'High humidity — monitor closely for fungal leaf spot, downy mildew, and blight.'
+          : 'Favorable field conditions for spraying, harvesting, and sun-drying.';
+
+    return {
+      location: locationLabel,
+      latitude: lat,
+      longitude: lng,
+      temperature_c: temp,
+      humidity_percent: humidity,
+      wind_kmh: wind,
+      precipitation_mm: precip,
+      condition,
+      spray_advisory,
+      forecast_3d,
+      source: 'Open-Meteo Live Weather API',
+      fetched_at: Date.now(),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractGroundingSources(response: unknown): Array<{ title: string; uri: string }> {
+  const candidates = (response as { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { title?: string; uri?: string } }> } }> })?.candidates;
+  const chunks = candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const sources: Array<{ title: string; uri: string }> = [];
+  for (const ch of chunks) {
+    const uri = ch?.web?.uri?.trim();
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    sources.push({
+      title: (ch?.web?.title || uri).trim().slice(0, 120),
+      uri,
+    });
+    if (sources.length >= 5) break;
+  }
+  return sources;
+}
+
+// ---------------- Health & Live Weather Endpoints ----------------
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'AgriConnect AI',
+    runtime: IS_VERCEL ? 'vercel-serverless' : 'node-express',
+    geminiConfigured: Boolean(getAiClient()),
+    timestamp: Date.now(),
+  });
+});
+
+app.get('/api/weather', async (req, res) => {
+  const districtParam = String(req.query.district || '').trim();
+  const dist = districtParam ? DISTRICT_MAP[districtParam] : undefined;
+  const lat = Number.isFinite(Number(req.query.lat)) && req.query.lat !== undefined ? Number(req.query.lat) : dist?.lat ?? 13.0827;
+  const lng = Number.isFinite(Number(req.query.lng)) && req.query.lng !== undefined ? Number(req.query.lng) : dist?.lng ?? 77.5877;
+  const label = dist ? `${dist.name}, ${dist.state}` : String(req.query.location || 'India');
+
+  const weather = await fetchLiveWeather(lat, lng, label);
+  if (!weather) {
+    return res.status(503).json({
+      error: 'Live meteorological service is temporarily unreachable. Please retry in a moment.',
+    });
+  }
+  res.json({ weather });
 });
 
 interface AuthedRequest extends Request {
@@ -2310,11 +2507,11 @@ app.get('/api/market/:crop', (req, res) => {
   });
 });
 
-// ---------------- Gemini AI Endpoints (Unlimited Access, Multi-Turn & Multimodal) ----------------
-app.post('/api/ai/agent', async (req: AuthedRequest, res) => {
+// ---------------- Gemini AI Endpoints (Unlimited Access, Live Search Grounding & Weather) ----------------
+async function handleKisanMitraAgent(req: AuthedRequest, res: Response) {
   const u = getAuthUser(req);
   const uid = u ? Number(u.id) : 0;
-  const text = String(req.body?.text || '').trim().slice(0, 8000);
+  const text = String(req.body?.text || req.body?.message || req.body?.prompt || '').trim().slice(0, 8000);
   const langCode = LANG_MAP[String(req.body?.lang)] ? String(req.body.lang) : String(u?.lang || 'en');
   const langName = LANG_MAP[langCode]?.label || 'English';
   const uploadedImage = parseImageDataUrl(req.body?.image_base64);
@@ -2328,14 +2525,16 @@ app.post('/api/ai/agent', async (req: AuthedRequest, res) => {
   const ai = getAiClient();
   if (!ai) {
     return res.status(503).json({
-      error: 'Kisan Mitra AI requires GEMINI_API_KEY in Settings > Secrets.',
+      error: 'Kisan Mitra AI requires GEMINI_API_KEY in your environment variables / Settings > Secrets.',
     });
   }
 
-  // Gather rich live context for signed-in users, or general All-India context for public visitors
-  let userContextBlock = '- Role: Public Visitor / Guest Farmer | Location: All-India';
+  // Gather live user context & real active marketplace bids from DB
+  const requestedDistrict = String(req.body?.district_id || u?.district_id || 'bengaluru-rural');
+  const distInfo = DISTRICT_MAP[requestedDistrict] || DISTRICT_MAP['bengaluru-rural'];
+  let userContextBlock = `- Role: Public Visitor / Guest Farmer | Default Reference Region: ${distInfo.name}, ${distInfo.state}`;
+
   if (u && uid > 0) {
-    const distInfo = DISTRICT_MAP[String(u.district_id)];
     const myListings =
       u.role === 'farmer'
         ? (db
@@ -2368,32 +2567,55 @@ app.post('/api/ai/agent', async (req: AuthedRequest, res) => {
       .all(uid) as Record<string, unknown>[];
 
     userContextBlock = `- Role: ${u.role} | Name: ${u.name}
-- Location: ${u.village ? `${u.village}, ` : ''}${distInfo ? `${distInfo.name}, ${distInfo.state} (Mandi: ${distInfo.mandi})` : String(u.district_id)}
+- Location: ${u.village ? `${u.village}, ` : ''}${distInfo.name}, ${distInfo.state} (Mandi: ${distInfo.mandi})
 - Trust Score: ${u.trust_score}/100 | Reward Points: ${u.points} | Wallet Available: ₹${Math.max(0, Number(u.balance) - Number(u.held))} | Escrow Held: ₹${Number(u.held)}
 ${u.role === 'farmer' ? `- Farmer's Active/Recent Listings & Live Bids: ${JSON.stringify(myListings)}` : `- Buyer's Recent Bids: ${JSON.stringify(myActiveBids)}`}
 - Active/Recent Escrow Orders: ${JSON.stringify(myOrders)}
 - Recent AI Crop Disease Scans: ${JSON.stringify(recentDiagnoses)}`;
   }
 
-  const allCropRates = CROPS.map(
-    (c) => `${c.name}(${c.slug}): modal ₹${c.modal}/kg [₹${c.priceLow}-₹${c.priceHigh}], season: ${c.season}`
-  ).join('; ');
+  // Real active marketplace listings & bid rates on AgriConnect right now
+  const livePlatformLots = db
+    .prepare(
+      `SELECT l.crop_slug, COUNT(*) as open_lots, MIN(l.reserve_price) as min_reserve, MAX(l.reserve_price) as max_reserve,
+              MAX(COALESCE((SELECT MAX(b.price) FROM bids b WHERE b.listing_id = l.id AND b.status = 'ACTIVE'), l.reserve_price)) as highest_live_bid
+       FROM listings l WHERE l.status = 'OPEN' GROUP BY l.crop_slug`
+    )
+    .all() as Record<string, unknown>[];
 
-  const systemInstruction = `You are Kisan Mitra AI, the expert multilingual Indian agriculture, crop disease doctor, mandi market analyst, and AgriConnect live-bidding voice advisor.
+  // Fetch real live meteorological weather when user asks about weather/rain/climate/sowing/spray
+  const asksWeather = /weather|rain|forecast|temp|humidity|wind|monsoon|climate|spray|sow|irriga|मौसम|बारिश|ಹವಾಮಾನ|ಮಳೆ|வானிலை|వాతావరణం/i.test(text);
+  const liveWeather = asksWeather
+    ? await fetchLiveWeather(distInfo.lat, distInfo.lng, `${distInfo.name}, ${distInfo.state}`)
+    : null;
+
+  // Enable live Google Search grounding when the query asks for live mandi prices, schemes, MSP, or current market updates
+  const wantsLiveSearch =
+    !uploadedImage &&
+    /price|rate|mandi|apmc|market|bhav|quintal|msp|scheme|pm-kisan|subsidy|news|today|latest|agmarknet|e-nam|कीमत|भाव|मंडी|ದರ|ಮಂಡಿ|விலை|ధర/i.test(
+      text
+    );
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const buildSystemInstruction = (isSearchGrounded: boolean) => `You are Kisan Mitra AI, the expert multilingual Indian agriculture, crop disease doctor, live mandi market analyst, weather advisor, and AgriConnect live-bidding voice assistant.
+Current date: ${todayIso}.
 STRICT LANGUAGE RULE: Always respond strictly in ${langName} (${langCode}) using warm, practical, clear, farmer-friendly language. Avoid heavy markdown symbols like ### or ** so responses read cleanly AND sound natural when spoken aloud. Use short paragraphs or simple numbered steps (1., 2., 3.) when giving treatment or action steps.
 
 LIVE USER CONTEXT:
 ${userContextBlock}
 ${diagnosisContext ? `- CURRENTLY DISCUSSED DISEASE DIAGNOSIS: ${JSON.stringify(diagnosisContext)}` : ''}
+${liveWeather ? `- LIVE METEOROLOGICAL WEATHER (${liveWeather.source}): ${JSON.stringify(liveWeather)}` : ''}
+- LIVE AGRICONNECT OPEN LOTS & ACTIVE BIDS: ${JSON.stringify(livePlatformLots)}
 
-INDICATIVE ALL-INDIA MANDI REFERENCE RATES (32 CROPS):
-${allCropRates}
-
-CAPABILITIES & SAFETY RULES:
-1. If the user attaches a crop/leaf/fruit photo, carefully inspect it for diseases, pests, nutrient deficiencies, or harvest defects, and give clear organic + chemical management options, dosage precautions (advise verifying label & local KVK/agronomist), and pre-harvest safety interval (PHI).
-2. Answer questions on crop cultivation, irrigation, soil health, organic/IPM pest control, seasonal sowing, Indian mandi trends, fair bid evaluation, AgriShield QR Quality Passport, escrow safety, automated invoices, and Indian farmer schemes (PM-KISAN, PMFBY, KCC, e-NAM).
-3. Never claim to have executed irreversible payments, accepted bids, or transferred money automatically — always guide the user to confirm inside the app.
-4. Clearly note that mandi price forecasts are indicative guidance and pesticide/fungicide recommendations are assistive agronomy advice.`;
+REAL-TIME DATA & ACCURACY RULES:
+1. MANDI & MARKET PRICES: ${
+    isSearchGrounded
+      ? 'Use Google Search to look up the latest real Indian APMC / Agmarknet / e-NAM mandi prices when asked about crop prices. Quote real price ranges in ₹/kg and ₹/quintal, mention the mandi/state and date if found, and compare against any matching LIVE AGRICONNECT OPEN LOTS above. Never invent fake prices.'
+      : 'Live external web search is not active for this response. NEVER fabricate or pretend to quote today’s exact external APMC auction slip. Instead, share any real active AgriConnect platform bids/reserve prices from LIVE AGRICONNECT OPEN LOTS above (clearly labeled as AgriConnect live listings), explain key seasonal market factors affecting the crop, and advise checking Agmarknet (agmarknet.gov.in) or e-NAM for today’s exact APMC mandi slip.'
+  }
+2. WEATHER & CROP RECOMMENDATIONS: Use the LIVE METEOROLOGICAL WEATHER data above whenever provided to give practical sowing, irrigation, and spraying advice.
+3. ORGANIC REMEDIES & CROP DISEASE: If the user attaches a crop/leaf/fruit photo or describes symptoms, carefully diagnose likely diseases/pests/deficiencies and provide actionable organic/IPM remedies (neem oil, Trichoderma, Pseudomonas, panchagavya, sticky traps, crop rotation) plus chemical options with pre-harvest safety interval (PHI) reminders and advice to confirm dosage with local KVK/agronomist.
+4. Never claim to have executed irreversible payments, accepted bids, or transferred money automatically — always guide the user to confirm inside the app.`;
 
   // Build valid alternating multi-turn conversation history (generous 40-turn memory)
   const contents: Array<{
@@ -2431,23 +2653,180 @@ CAPABILITIES & SAFETY RULES:
   }
 
   try {
-    const { result: response, model } = await callGeminiWithFailover((activeModel) =>
-      ai.models.generateContent({
-        model: activeModel,
-        contents,
-        config: {
-          systemInstruction,
-          ...(activeModel === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
-        },
-      })
+    const { result: response, model, grounded } = await callGeminiWithOptionalSearch(
+      wantsLiveSearch,
+      (activeModel, useSearch) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents,
+          config: {
+            systemInstruction: buildSystemInstruction(useSearch),
+            ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(activeModel === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        })
     );
     const reply = (response.text || '').trim();
     if (!reply) {
       return res.status(502).json({ error: 'Kisan Mitra AI returned an empty response. Please try asking again.' });
     }
+    const sources = grounded ? extractGroundingSources(response) : [];
+    res.json({ reply, model, grounded, sources, liveWeather: liveWeather || undefined });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+}
+
+app.post('/api/ai/agent', handleKisanMitraAgent);
+app.post('/api/ai/chat', handleKisanMitraAgent);
+
+// Dedicated Live Grounded Mandi Price Information Endpoint
+app.post('/api/ai/mandi-prices', async (req: AuthedRequest, res) => {
+  const u = getAuthUser(req);
+  const crop = String(req.body?.crop || 'tomato').trim().slice(0, 80);
+  const district = String(req.body?.district || '').trim().slice(0, 80);
+  const state = String(req.body?.state || 'India').trim().slice(0, 80);
+  const langCode = LANG_MAP[String(req.body?.lang)] ? String(req.body.lang) : String(u?.lang || 'en');
+  const langName = LANG_MAP[langCode]?.label || 'English';
+
+  const ai = getAiClient();
+  if (!ai) {
+    return res.status(503).json({ error: 'Mandi Price AI requires GEMINI_API_KEY in Settings > Secrets.' });
+  }
+
+  const cropSlug = Object.keys(CROP_MAP).find(
+    (s) => s === crop.toLowerCase() || CROP_MAP[s].name.toLowerCase() === crop.toLowerCase()
+  );
+  const liveLots = cropSlug
+    ? db
+        .prepare(
+          `SELECT l.id, l.qty, l.reserve_price, l.district_id,
+                  (SELECT MAX(b.price) FROM bids b WHERE b.listing_id = l.id AND b.status = 'ACTIVE') as top_bid
+           FROM listings l WHERE l.status = 'OPEN' AND l.crop_slug = ? ORDER BY l.id DESC LIMIT 5`
+        )
+        .all(cropSlug)
+    : [];
+
+  try {
+    const { result: response, model, grounded } = await callGeminiWithOptionalSearch(
+      true,
+      (activeModel, useSearch) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents: useSearch
+            ? `Find the latest real APMC / Agmarknet / e-NAM mandi prices in India for ${crop}${district ? ` in ${district}` : ''}${state ? `, ${state}` : ''} as of ${new Date().toISOString().slice(0, 10)}.
+Provide min, max, and modal rates in both ₹/quintal and ₹/kg, market arrival trend, and selling tips for farmers.
+Active AgriConnect platform lots for comparison: ${JSON.stringify(liveLots)}.
+Respond strictly in ${langName} (${langCode}) in clear, spoken-friendly plain text without heavy markdown.`
+            : `A farmer is asking for ${crop} market price guidance${district ? ` in ${district}` : ''}${state ? `, ${state}` : ''} on ${new Date().toISOString().slice(0, 10)}.
+Live external web search is currently not active on this API key, so DO NOT invent or fabricate today's exact APMC auction slip.
+Instead: 1) Clearly share the real active AgriConnect platform bids/reserve prices from these live lots: ${JSON.stringify(liveLots)} (if any), 2) Explain seasonal supply/grading/storage factors that drive better ${crop} realization, and 3) Recommend checking Agmarknet (agmarknet.gov.in) or e-NAM for today's live APMC auction slip.
+Respond strictly in ${langName} (${langCode}) in clear, spoken-friendly plain text without heavy markdown.`,
+          config: {
+            ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(activeModel === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        })
+    );
+    const reply = (response.text || '').trim();
+    if (!reply) return res.status(502).json({ error: 'Unable to retrieve mandi price summary right now.' });
+    res.json({ reply, model, grounded, sources: grounded ? extractGroundingSources(response) : [], liveLots });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// Dedicated Organic & IPM Remedies Endpoint
+app.post('/api/ai/remedies', async (req: AuthedRequest, res) => {
+  const u = getAuthUser(req);
+  const crop = String(req.body?.crop || '').trim().slice(0, 80);
+  const issue = String(req.body?.issue || req.body?.symptoms || '').trim().slice(0, 600);
+  const langCode = LANG_MAP[String(req.body?.lang)] ? String(req.body.lang) : String(u?.lang || 'en');
+  const langName = LANG_MAP[langCode]?.label || 'English';
+
+  if (!issue) {
+    return res.status(400).json({ error: 'Please describe the crop pest, disease, or symptom for organic remedies.' });
+  }
+  const ai = getAiClient();
+  if (!ai) {
+    return res.status(503).json({ error: 'Organic Remedies AI requires GEMINI_API_KEY in Settings > Secrets.' });
+  }
+
+  try {
+    const { result: response, model } = await callGeminiWithFailover((activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: `You are an Indian organic farming & IPM agronomist. Provide practical, farmer-ready organic and bio-control remedies for ${crop || 'the crop'} experiencing: ${issue}.
+Include: 1) Home/bio-remedy preparation & dilution ratio per liter of water, 2) Best time of day to spray, 3) Preventive cultural practices, and 4) When to consult local KVK if severity worsens.
+Respond strictly in ${langName} (${langCode}) in clear, voice-friendly text.`,
+        config:
+          activeModel === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : undefined,
+      })
+    );
+    const reply = (response.text || '').trim();
+    if (!reply) return res.status(502).json({ error: 'Organic Remedies AI returned an empty response.' });
     res.json({ reply, model });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+// Dedicated Crop & Sowing Recommendations Endpoint (with Live Weather)
+app.post('/api/ai/recommendations', async (req: AuthedRequest, res) => {
+  const u = getAuthUser(req);
+  const districtId = String(req.body?.district_id || u?.district_id || 'bengaluru-rural');
+  const dist = DISTRICT_MAP[districtId] || DISTRICT_MAP['bengaluru-rural'];
+  const soil = String(req.body?.soil_type || '').trim().slice(0, 80);
+  const season = String(req.body?.season || '').trim().slice(0, 60);
+  const water = String(req.body?.water_availability || '').trim().slice(0, 80);
+  const langCode = LANG_MAP[String(req.body?.lang)] ? String(req.body.lang) : String(u?.lang || 'en');
+  const langName = LANG_MAP[langCode]?.label || 'English';
+
+  const ai = getAiClient();
+  if (!ai) {
+    return res.status(503).json({ error: 'Crop Recommendation AI requires GEMINI_API_KEY in Settings > Secrets.' });
+  }
+
+  const liveWeather = await fetchLiveWeather(dist.lat, dist.lng, `${dist.name}, ${dist.state}`);
+
+  try {
+    const { result: response, model, grounded } = await callGeminiWithOptionalSearch(
+      true,
+      (activeModel, useSearch) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents: `You are an expert Indian agricultural advisor. Recommend the best 4-5 profitable crops to grow right now in ${dist.name}, ${dist.state} (Mandi: ${dist.mandi}).
+Current date: ${new Date().toISOString().slice(0, 10)}.
+Soil type: ${soil || 'Local district soil'}. Season: ${season || 'Current season'}. Water availability: ${water || 'Standard regional irrigation'}.
+${liveWeather ? `Live meteorological weather (${liveWeather.source}): ${JSON.stringify(liveWeather)}` : ''}
+For each recommended crop, explain expected harvest duration, water/soil suitability, and market demand without inventing fake today's APMC prices.
+Respond strictly in ${langName} (${langCode}) in clear, voice-friendly text.`,
+          config: {
+            ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(activeModel === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        })
+    );
+    const reply = (response.text || '').trim();
+    if (!reply) return res.status(502).json({ error: 'Crop Recommendations AI returned an empty response.' });
+    res.json({
+      reply,
+      model,
+      grounded,
+      liveWeather: liveWeather || undefined,
+      sources: grounded ? extractGroundingSources(response) : [],
+    });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
     res.status(status).json({ error: message });
@@ -2834,7 +3213,19 @@ app.get('/api/stream', (req, res) => {
   });
 });
 
-// ---------------- Vite / Static Serving ----------------
+// ---------------- API JSON 404 & Error Handlers (Never Serve HTML for /api/*) ----------------
+app.all('/api/*', (req, res) => {
+  res.status(404).json({
+    error: `API endpoint not found: ${req.method} ${req.originalUrl}. Please verify the route path and HTTP method.`,
+  });
+});
+
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const msg = err instanceof Error ? err.message : 'Unexpected server error while processing API request.';
+  res.status(500).json({ error: msg });
+});
+
+// ---------------- Vite / Static Serving (Node Server Mode Only) ----------------
 async function start() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -2843,6 +3234,7 @@ async function start() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2856,7 +3248,12 @@ async function start() {
   });
 }
 
-start().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  start().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+
+export { app };
+export default app;

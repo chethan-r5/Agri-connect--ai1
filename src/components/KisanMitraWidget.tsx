@@ -22,6 +22,7 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   imagePreview?: string;
+  sources?: Array<{ title: string; uri: string }>;
 }
 
 interface KisanMitraWidgetProps {
@@ -109,7 +110,7 @@ export function KisanMitraWidget({
     setBusy(true);
 
     try {
-      const res = await apiRequest<{ reply: string }>('/ai/agent', {
+      const res = await apiRequest<{ reply: string; sources?: Array<{ title: string; uri: string }> }>('/ai/agent', {
         method: 'POST',
         body: {
           text: userMsg.text,
@@ -118,7 +119,10 @@ export function KisanMitraWidget({
           image_base64: imgToSend || undefined,
         },
       });
-      setMessages((prev) => [...prev, { id: Date.now() + 1, role: 'assistant', text: res.reply }]);
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 1, role: 'assistant', text: res.reply, sources: res.sources },
+      ]);
       if (autoSpeak) {
         speakInLanguage(res.reply, lang, () => {
           if (continuousRef.current) {
@@ -196,8 +200,8 @@ export function KisanMitraWidget({
 
   const quickChips =
     userRole === 'buyer'
-      ? ['Best seasonal crops now', 'How escrow protects payment', 'Check crop quality grades']
-      : ['Tomato price today', 'Leaf blight organic remedy', 'How to identify crop disease'];
+      ? ['Tomato price today', 'Weather & harvest outlook', 'Check crop quality grades']
+      : ['Tomato price today', 'Weather forecast for spraying', 'Leaf blight organic remedy', 'Best crops to sow now'];
 
   return (
     <>
@@ -310,6 +314,24 @@ export function KisanMitraWidget({
                     />
                   )}
                   <p className="whitespace-pre-line">{m.text}</p>
+                  {m.sources && m.sources.length > 0 && (
+                    <div className="mt-2 border-t border-slate-100 pt-1.5">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Live Sources</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {m.sources.map((src) => (
+                          <a
+                            key={src.uri}
+                            href={src.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="max-w-full truncate rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-[#14532D] hover:underline"
+                          >
+                            {src.title}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {m.role === 'assistant' && (
                     <button
                       type="button"

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, LogOut, Menu, Volume2, VolumeX, X } from 'lucide-react';
-import { apiRequest, setMemoryToken } from './api';
+import { apiRequest, buildApiUrl, setMemoryToken } from './api';
 import { AuthPortals } from './components/AuthPortals';
 import { BidWinnerModal } from './components/BidWinnerModal';
 import { CropDoctorView } from './components/CropDoctorView';
@@ -231,7 +231,7 @@ export default function App() {
   // Real-time SSE stream for live bidding, AI voice bid announcements, and winner popups
   useEffect(() => {
     if (!user) return;
-    const es = new EventSource('/api/stream');
+    const es = new EventSource(buildApiUrl('/stream'));
 
     es.addEventListener('bid_placed', async (event) => {
       try {
